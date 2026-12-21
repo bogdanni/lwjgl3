@@ -1,0 +1,297 @@
+name: JHV LWJGL 3.5 Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - jhv-release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANT_OPTS: -Xmx1G
+  LWJGL_BUILD_TYPE: nightly
+  # Enable only core + the 7 bindings used by JHelioviewer:
+  # assimp, egl, freetype, harfbuzz, jawt, opengles, stb.
+  ANT_ARGS: >-
+    -Dbinding.bgfx=false
+    -Dbinding.fmod=false
+    -Dbinding.glfw=false
+    -Dbinding.hwloc=false
+    -Dbinding.jemalloc=false
+    -Dbinding.ktx=false
+    -Dbinding.llvm=false
+    -Dbinding.lmdb=false
+    -Dbinding.lz4=false
+    -Dbinding.meshoptimizer=false
+    -Dbinding.mimalloc=false
+    -Dbinding.msdfgen=false
+    -Dbinding.nanovg=false
+    -Dbinding.nfd=false
+    -Dbinding.nuklear=false
+    -Dbinding.odbc=false
+    -Dbinding.openal=false
+    -Dbinding.opencl=false
+    -Dbinding.opengl=false
+    -Dbinding.openxr=false
+    -Dbinding.opus=false
+    -Dbinding.par=false
+    -Dbinding.remotery=false
+    -Dbinding.renderdoc=false
+    -Dbinding.rpmalloc=false
+    -Dbinding.sdl=false
+    -Dbinding.shaderc=false
+    -Dbinding.spng=false
+    -Dbinding.spvc=false
+    -Dbinding.tinyexr=false
+    -Dbinding.tinyfd=false
+    -Dbinding.vulkan=false
+    -Dbinding.xxhash=false
+    -Dbinding.yoga=false
+    -Dbinding.zstd=false
+
+jobs:
+  compile-templates:
+    name: Compile templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.kotlin.outputs.artifact-id }}
+    steps:
+      - uses: $/.github/actions/setup
+      - name: Compile templates
+        run: ant -emacs compile-templates
+      - name: Upload generator and templates
+        id: kotlin
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlin-classes-${{ github.run_attempt }}
+          path: |
+            bin/classes/generator
+            bin/classes/test/generator
+            bin/classes/templates
+          if-no-files-found: error
+          retention-days: 7
+      - uses: $/.github/actions/diagnostics
+        if: failure()
+        with:
+          target: compile-templates
+
+  linux-x64:
+    name: Linux x64
+    needs: compile-templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Keep glibc at 2.28 while using a current compiler.
+    container: almalinux:8@sha256:4a87d2615a770506e204c27d6248ac97f4df67f4e41e2e9c47c81f0ed0be98cb
+    steps:
+      - name: Install dependencies and activate GCC 15
+        shell: bash
+        run: |
+          dnf -y install git epel-release dnf-plugins-core
+          dnf config-manager --set-enabled powertools
+          dnf -y install gcc-toolset-15-gcc gcc-toolset-15-gcc-c++ ant curl zstd make \
+            libX11-devel libXt-devel glibc-devel zlib-devel libstdc++-static
+          source /opt/rh/gcc-toolset-15/enable
+          test "$(gcc -dumpversion)" = 15
+          echo /opt/rh/gcc-toolset-15/root/usr/bin >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+      - uses: $/.github/actions/build-linux
+        with:
+          arch: x64
+          kotlin-artifact: ${{ needs.compile-templates.outputs.artifact-id }}
+      - name: Upload natives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-linux-x64
+          path: bin/libs/native/linux/x64
+          if-no-files-found: error
+          retention-days: 7
+      - uses: $/.github/actions/diagnostics
+        if: failure()
+        with:
+          target: linux-x64
+
+  linux-arm64:
+    name: Linux ARM64
+    needs: compile-templates
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Install dependencies and GCC 14
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get -yq install ant gcc-14 g++-14 make libx11-dev libxt-dev
+          echo "ANT_ARGS=$ANT_ARGS -Dgcc.version=14" >> "$GITHUB_ENV"
+      - uses: $/.github/actions/build-linux
+        with:
+          arch: arm64
+          kotlin-artifact: ${{ needs.compile-templates.outputs.artifact-id }}
+      - name: Upload natives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-linux-arm64
+          path: bin/libs/native/linux/arm64
+          if-no-files-found: error
+          retention-days: 7
+      - uses: $/.github/actions/diagnostics
+        if: failure()
+        with:
+          target: linux-arm64
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: compile-templates
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-26-intel
+          - arch: arm64
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: $/.github/actions/build-macos
+        with:
+          arch: ${{ matrix.arch }}
+          kotlin-artifact: ${{ needs.compile-templates.outputs.artifact-id }}
+      - name: Upload natives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-macos-${{ matrix.arch }}
+          path: bin/libs/native/macos/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+      - uses: $/.github/actions/diagnostics
+        if: failure()
+        with:
+          target: macos-${{ matrix.arch }}
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    needs: compile-templates
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: $/.github/actions/build-windows
+        with:
+          arch: ${{ matrix.arch }}
+          kotlin-artifact: ${{ needs.compile-templates.outputs.artifact-id }}
+      - name: Upload natives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-windows-${{ matrix.arch }}
+          path: bin/libs/native/windows/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+      - uses: $/.github/actions/diagnostics
+        if: failure()
+        with:
+          target: windows-${{ matrix.arch }}
+
+  package:
+    name: Package release JARs (with GraalVM support)
+    needs: [compile-templates, linux-x64, linux-arm64, macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Set up GraalVM Community Edition 25.6
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        with:
+          distribution: graalvm-community
+          version: '25.6.5.1'
+          check-for-updates: false
+      - uses: $/.github/actions/compile-java
+        with:
+          kotlin-artifact: ${{ needs.compile-templates.outputs.artifact-id }}
+      - name: Download linux-x64 natives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives-linux-x64
+          path: bin/libs/native/linux/x64
+      - name: Download linux-arm64 natives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives-linux-arm64
+          path: bin/libs/native/linux/arm64
+      - name: Download macos-x64 natives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives-macos-x64
+          path: bin/libs/native/macos/x64
+      - name: Download macos-arm64 natives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives-macos-arm64
+          path: bin/libs/native/macos/arm64
+      - name: Download windows-x64 natives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives-windows-x64
+          path: bin/libs/native/windows/x64
+      - name: Download windows-arm64 natives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives-windows-arm64
+          path: bin/libs/native/windows/arm64
+      - name: Build release JARs
+        shell: bash
+        run: |
+          echo y | ant -emacs -Dbuild.offline=true -Djavadoc.skip=true -Dbuild.graalvm=true release
+      - name: Stage and verify JHV JAR set
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=bin/jhv-lwjgl
+          mkdir -p "$out"
+          ver="3.5.0-SNAPSHOT"
+
+          # Verify GraalVM hosted feature & metadata are packaged in core lwjgl.jar.
+          jar tf bin/RELEASE/lwjgl/lwjgl.jar | grep -q "META-INF/native-image/"
+          jar tf bin/RELEASE/lwjgl/lwjgl.jar | grep -q "org/lwjgl/system/ffm/FFMFeature.class"
+
+          # Java-only modules
+          for mod in lwjgl-egl lwjgl-harfbuzz lwjgl-jawt; do
+            cp "bin/RELEASE/$mod/$mod.jar" "$out/$mod-$ver.jar"
+          done
+
+          # Modules with 6-platform natives
+          for mod in lwjgl lwjgl-assimp lwjgl-freetype lwjgl-opengles lwjgl-stb; do
+            cp "bin/RELEASE/$mod/$mod.jar" "$out/$mod-$ver.jar"
+            for plat in linux linux-arm64 macos macos-arm64 windows windows-arm64; do
+              src="bin/RELEASE/$mod/$mod-natives-$plat.jar"
+              test -f "$src" || { echo "Missing $src"; exit 1; }
+              cp "$src" "$out/$mod-$ver-natives-$plat.jar"
+            done
+          done
+
+          cp bin/RELEASE/LICENSE bin/RELEASE/build.txt "$out/"
+          git rev-parse HEAD > "$out/commit.txt"
+          ls -la "$out"
+      - name: Upload JHV LWJGL 3.5 JARs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jhv-lwjgl-3.5.0-SNAPSHOT
+          path: bin/jhv-lwjgl
+          if-no-files-found: error
+          retention-days: 30
